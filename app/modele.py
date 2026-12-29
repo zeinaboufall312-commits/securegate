@@ -6,7 +6,7 @@ from app.donnees import generer
 
 
 def variables(appareil_connu, pays_habituel, heure, echecs_recents):
-    heure_habituelle = int(7 <= heure <= 22)
+    heure_habituelle = int(6 <= heure <= 22)
     return [appareil_connu, pays_habituel, heure_habituelle, echecs_recents]
 
 
@@ -23,12 +23,25 @@ def entrainer():
 
 def score(modele, appareil_connu, pays_habituel, heure, echecs_recents):
     ligne = variables(appareil_connu, pays_habituel, heure, echecs_recents)
-    return round(100 * modele.predict_proba([ligne])[0][1])
+    risque = round(100 * modele.predict_proba([ligne])[0][1])
+    return encadrer(risque, appareil_connu, pays_habituel, heure, echecs_recents)
+
+
+def encadrer(risque, appareil_connu, pays_habituel, heure, echecs_recents):
+    """Borne le score du modèle dans la classe prévue par la table de décision."""
+    points = (30 * (not appareil_connu) + 35 * (not pays_habituel)
+              + 10 * (not 6 <= heure <= 22) + 30 * (echecs_recents >= 3))
+    if points < 30:
+        return min(risque, 29)
+    if points < 70:
+        return min(max(risque, 30), 69)
+    return max(risque, 70)
 
 
 def evaluer(modele, x_test, y_test):
     """Part (en %) des connexions envoyées vers chaque décision."""
-    scores = [round(100 * p[1]) for p in modele.predict_proba(x_test)]
+    scores = [encadrer(round(100 * p[1]), x[0], x[1], 12 if x[2] else 3, x[3])
+              for x, p in zip(x_test, modele.predict_proba(x_test))]
     resultat = {}
     for nom, classe in (("legitimes", 0), ("fraudes", 1)):
         groupe = [s for s, y in zip(scores, y_test) if y == classe]

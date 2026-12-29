@@ -1,7 +1,7 @@
 # Déroulé de la démonstration
 
 Avant : `py -m app.web`, puis ouvrir http://127.0.0.1:5000
-Compte : etudiant / Demo-etudiant-1. Faire la démonstration entre 7 h et 22 h (heure de Bamako).
+Compte : etudiant / Demo-etudiant-1. Faire la démonstration entre 6 h et 22 h (heure de Bamako).
 
 | # | Action | Résultat | Exigence |
 |---|---|---|---|
@@ -15,4 +15,4 @@ Compte : etudiant / Demo-etudiant-1. Faire la démonstration entre 7 h et 22 h (
 Le verrouillage définitif et le déblocage par l'admin demandent plus de 30 minutes :
 les montrer avec `py -m pytest -k deblocage -v`.
 
-Limites à annoncer : données, SMS et géolocalisation simulés ; OTP redemandables sans limite (anomalie A-01).
+Limites à annoncer : données, SMS et géolocalisation simulés ; 3 codes OTP au plus par compte en 15 minutes.

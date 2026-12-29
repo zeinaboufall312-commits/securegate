@@ -115,7 +115,7 @@ def test_deblocage_reserve_a_l_admin(app, horloge):
         horloge.t += 900
     assert connecter(client).status_code == 401
     donnees = {"utilisateur": "etudiant"}
-    assert client.post("/admin/debloquer", data=donnees).status_code == 302
+    assert client.post("/admin/debloquer", data=donnees).status_code == 403
     admin = app.test_client()
     horloge.t += 3600
     connecter(admin, "admin", COMPTES["admin"][0], "pc-admin")

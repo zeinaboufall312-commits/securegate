@@ -5,7 +5,7 @@ import sqlite3
 import time
 
 import bcrypt
-from flask import Flask, redirect, render_template_string, request, session
+from flask import Flask, render_template_string, request, session
 
 from app.decision import ACCES, OTP, decider_acces
 from app.modele import entrainer, score
@@ -42,7 +42,10 @@ PAGE = """<!doctype html><meta charset="utf-8"><title>SecureGate</title>
 <p><a href="/">Retour</a></p>"""
 
 
-def creer_app(horloge=time.time):
+MAX_CODES = 3  # codes OTP demandables par compte en 15 minutes
+
+
+def creer_app(horloge=time.time, geolocaliser=None, envoyer_sms=None):
     app = Flask(__name__)
     app.secret_key = secrets.token_hex()
     base = sqlite3.connect(":memory:", check_same_thread=False)
@@ -57,6 +60,7 @@ def creer_app(horloge=time.time):
     comptes = {nom: Compte() for nom in COMPTES}
     echecs = {nom: [] for nom in COMPTES}
     codes = {}
+    demandes = {nom: [] for nom in COMPTES}
     app.notifications = []
     app.base, app.codes = base, codes
 
@@ -72,43 +76,69 @@ def creer_app(horloge=time.time):
     def connexion():
         session.clear()
         nom = request.form.get("utilisateur", "")
-        mdp = request.form.get("mot_de_passe", "").encode()[:72]
+        secret = request.form.get("mot_de_passe", "").encode()
+        appareil = request.form.get("appareil", "")
+        pays = request.form.get("pays", "")
         ligne = base.execute("SELECT hash, appareil, pays FROM u WHERE nom = ?",
                              (nom,)).fetchone()
         # Même travail que le compte existe ou non (pas d'énumération)
-        correct = bcrypt.checkpw(mdp, ligne[0] if ligne else leurre)
+        correct = (bcrypt.checkpw(secret[:72], ligne[0] if ligne else leurre)
+                   and len(secret) <= 72)
         maintenant = horloge()
+        def noter(decision, risque=None):
+            date = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(maintenant))
+            journal.info("date=%s compte=%r appareil=%r pays=%r score=%s decision=%s",
+                         date, nom, appareil, pays, risque, decision)
+
         if not ligne:
-            journal.info("echec de connexion")
+            noter("echec")
             return page(ECHEC, statut=401)
         compte = comptes[nom]
         if not correct:
             compte.echec(maintenant)
             echecs[nom].append(maintenant)
-            journal.info("echec de connexion")
+            noter("echec")
             return page(ECHEC, statut=401)
         try:
             compte.succes(maintenant)
         except TransitionInterdite:
-            journal.info("connexion sur compte verrouille")
+            noter("compte_verrouille")
             return page(ECHEC, statut=401)
         recents = sum(maintenant - t < 3600 for t in echecs[nom])
-        risque = score(modele,
-                       int(request.form.get("appareil") == ligne[1]),
-                       int(request.form.get("pays") == ligne[2]),
-                       time.gmtime(maintenant).tm_hour, min(recents, 5))
-        decision = decider_acces(risque)
-        journal.info("decision=%s score=%s", decision, risque)
+        risque = None
+        try:
+            if geolocaliser:
+                pays = geolocaliser(pays)
+            risque = score(modele, int(appareil == ligne[1]), int(pays == ligne[2]),
+                           time.gmtime(maintenant).tm_hour, min(recents, 5))
+            decision = decider_acces(risque)
+        except Exception:  # panne géolocalisation ou modèle : OTP, jamais d'accès direct
+            decision = OTP
+        noter(decision, risque)
         if decision == ACCES:
             session["utilisateur"] = nom
             return page(f"Accès autorisé (score {risque})",
                         vue="admin" if nom == "admin" else "fin")
         if decision == OTP:
+            demandes[nom] = [t for t in demandes[nom] if maintenant - t < 900]
+            if len(demandes[nom]) >= MAX_CODES:
+                codes.pop(nom, None)
+                noter("otp_limite", risque)
+                return page(ECHEC, statut=401)
+            demandes[nom].append(maintenant)
+            code = Otp(maintenant)
+            try:
+                if envoyer_sms:
+                    envoyer_sms(nom, code.code)
+            except Exception:
+                noter("sms_indisponible", risque)
+                return page("SMS indisponible. Réessayez plus tard.", statut=503)
             session["attente"] = nom
-            codes[nom] = Otp(maintenant)
+            codes[nom] = code
             return page(f"Code demandé (score {risque})", vue="otp",
                         sms=codes[nom].code)
-        app.notifications.append(f"Connexion refusée sur le compte {nom}")
+        app.notifications.append(f"Connexion refusée sur le compte {nom} le "
+                                 f"{time.strftime('%d/%m/%Y %H:%M', time.gmtime(maintenant))} UTC, pays {pays}")
         return page(f"Accès refusé (score {risque}). Une notification est envoyée.",
                     vue="fin", statut=403)
 
@@ -120,6 +150,7 @@ def creer_app(horloge=time.time):
             return page(ECHEC, statut=401)
         if otp.verifier(request.form.get("code", ""), horloge()):
             del codes[nom]
+            demandes[nom].clear()
             session.clear()
             session["utilisateur"] = nom
             return page("Accès autorisé",
@@ -132,12 +163,18 @@ def creer_app(horloge=time.time):
     @app.post("/admin/debloquer")
     def debloquer():
         if session.get("utilisateur") != "admin":
-            return redirect("/")
+            return page("Accès interdit", statut=403)
         compte = comptes.get(request.form.get("utilisateur", ""))
         try:
             if compte is None:
                 raise TransitionInterdite()
             compte.debloquer(par_admin=True)
+            cible = request.form["utilisateur"]
+            echecs[cible].clear()
+            demandes[cible].clear()
+            journal.info("date=%s compte=%r action=deverrouillage par=%r",
+                         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(horloge())),
+                         cible, session["utilisateur"])
         except TransitionInterdite:
             return page("Déblocage impossible", vue="admin", statut=400)
         return page("Compte débloqué", vue="admin")
